@@ -1,0 +1,6 @@
+Manufacturer,Model,ChemistryCompat,MinSeries_S,MaxSeries_S,MaxContCurrent_A,PeakCurrent_A,PeakDuration_s,ShortCircuitTrip_A,TripDelay_ms,BalancingCurrent_mA,BalancingType,Mass_g,Price_EUR,Source,Notes
+Daly,Smart BMS 13S 40A,Li-ion,13,13,40,80,10,200,0.5,30,passive,150,35,https://www.dalybms.com,"Fixed 13S; ~48V Li-ion systems"
+JBD,SP04S034 4S 100A,LFP,4,4,100,200,10,400,0.2,30,passive,130,28,https://www.jiabaida.com,"Fixed 4S; 12.8V LFP"
+JBD,SP24S 7-24S 100A,Both,7,24,100,200,10,500,0.2,60,passive,200,55,https://www.jiabaida.com,"Programmable 7-24S; Li-ion or LFP"
+ANT,BMS 8-24S 60A,Both,8,24,60,120,10,300,0.3,80,active,180,45,https://www.antbms.com,"Active balancing 8-24S"
+Generic,Hobby BMS 3-6S 60A,Li-ion,3,6,60,120,10,300,0.5,20,passive,40,12,https://www.example.com,"Low-voltage 3-6S"

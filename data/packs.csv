@@ -1,0 +1,4 @@
+Manufacturer,Model,Chemistry,Config,NominalVoltage_V,Capacity_Ah,Energy_Wh,MaxContDischarge_A,MaxCharge_A,Mass_g,Length_mm,Width_mm,Height_mm,IncludesBMS,Price_EUR,Price_Date,Source,Notes
+UPP,48V 20Ah eBike,NMC,13S7P,48.1,20,962,30,5,5200,380,140,90,yes,350,2026-07,https://www.uppbattery.com,"Typical e-bike downtube pack"
+EG4,LifePower4 51.2V 100Ah,LFP,16S1P,51.2,100,5120,100,50,38000,480,420,130,yes,1200,2026-07,https://eg4electronics.com,"Server-rack LFP; prismatic cells"
+Generic,36V 10Ah eScooter,NMC,10S4P,36,10,360,20,4,2400,180,130,70,yes,150,2026-07,https://www.example.com,"Small scooter pack"
