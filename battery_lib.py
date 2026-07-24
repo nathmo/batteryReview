@@ -52,10 +52,38 @@ def _max_number(value) -> float:
 
 
 def _numify(df: pd.DataFrame, columns) -> None:
-    """In place: coerce the given columns to float via _first_number."""
+    """In place: coerce the given columns to float via _first_number.
+
+    Values scraped as ``ESTIMATED<number>`` (our convention for a value that
+    is NOT from the datasheet) still parse to their number here, because
+    _first_number extracts the first numeric substring. Call _attach_estimates
+    *before* this to record which fields were estimates.
+    """
     for col in columns:
         if col in df.columns:
             df[col] = df[col].map(_first_number)
+
+
+def _is_estimated(value) -> bool:
+    """True if a raw cell was scraped with the ESTIMATED marker."""
+    return isinstance(value, str) and "ESTIMATED" in value.upper()
+
+
+def _attach_estimates(df: pd.DataFrame, columns) -> None:
+    """In place (before _numify): add ``EstimatedFields`` (comma-joined names
+    of the columns whose value was an estimate) and ``HasEstimate`` (bool).
+
+    This is what makes ``ESTIMATED22``-style values "easy to filter out later":
+    the dashboard can hide or down-weight any row carrying an estimate.
+    """
+    cols = [c for c in columns if c in df.columns]
+
+    def _row_fields(row):
+        return ", ".join(c for c in cols if _is_estimated(row.get(c)))
+
+    fields = df.apply(_row_fields, axis=1)
+    df["EstimatedFields"] = fields
+    df["HasEstimate"] = fields.str.len() > 0
 
 
 # --------------------------------------------------------------------------
@@ -173,6 +201,7 @@ _PACK_NUMERIC = [
 def load_cells(path: Path | None = None, pulse_s: float = 10.0) -> pd.DataFrame:
     df = pd.read_csv(path or DATA_DIR / "cells.csv", dtype=str, keep_default_na=True)
     df.columns = [c.strip() for c in df.columns]
+    _attach_estimates(df, _CELL_NUMERIC)
     _numify(df, _CELL_NUMERIC)
     return add_cell_metrics(df, pulse_s=pulse_s)
 
@@ -180,6 +209,7 @@ def load_cells(path: Path | None = None, pulse_s: float = 10.0) -> pd.DataFrame:
 def load_bms(path: Path | None = None) -> pd.DataFrame:
     df = pd.read_csv(path or DATA_DIR / "bms.csv", dtype=str, keep_default_na=True)
     df.columns = [c.strip() for c in df.columns]
+    _attach_estimates(df, _BMS_NUMERIC)
     _numify(df, _BMS_NUMERIC)
     return df
 
@@ -187,6 +217,7 @@ def load_bms(path: Path | None = None) -> pd.DataFrame:
 def load_packs(path: Path | None = None) -> pd.DataFrame:
     df = pd.read_csv(path or DATA_DIR / "packs.csv", dtype=str, keep_default_na=True)
     df.columns = [c.strip() for c in df.columns]
+    _attach_estimates(df, _PACK_NUMERIC)
     _numify(df, _PACK_NUMERIC)
     return df
 
@@ -327,6 +358,44 @@ def synthesize_packs(cells: pd.DataFrame, bms: pd.DataFrame, *,
     return pd.DataFrame(out)
 
 
+def synthesize_packs_grid(cells: pd.DataFrame, bms: pd.DataFrame, *,
+                          series_values, mp_values, pulse_s: float = 10.0,
+                          mass_overhead: float = 1.15,
+                          packing_factor: float = 0.75,
+                          assembly_eur: float = 20.0,
+                          enforce_bms_series: bool = True) -> pd.DataFrame:
+    """Build packs at an *explicit* set of series counts (nS) and parallel
+    counts (mP), instead of solving for a target voltage.
+
+    This is the "I know I want 13S4P, show me the voltage and specs" entry
+    point. ``enforce_bms_series`` keeps the BMS series-count constraint (a BMS
+    is skipped for an nS it can't support); turn it off to see every
+    combination regardless.
+    """
+    out = []
+    for _, c in cells.iterrows():
+        v_cell = c.get("NominalVoltage_V", math.nan)
+        if math.isnan(v_cell) or v_cell <= 0:
+            continue
+        chem = str(c.get("Chemistry", "")).upper()
+        for _, b in bms.iterrows():
+            if not _chem_ok(chem, b.get("ChemistryCompat")):
+                continue
+            s_min = b.get("MinSeries_S", math.nan)
+            s_max = b.get("MaxSeries_S", math.nan)
+            for n_s in series_values:
+                if enforce_bms_series:
+                    if not math.isnan(s_min) and n_s < s_min:
+                        continue
+                    if not math.isnan(s_max) and n_s > s_max:
+                        continue
+                for m_p in mp_values:
+                    out.append(_synth_row(
+                        c, b, n_s, m_p, pulse_s,
+                        mass_overhead, packing_factor, assembly_eur))
+    return pd.DataFrame(out)
+
+
 def _series_in_window(v_cell, lo, hi):
     n_lo = max(1, math.ceil(lo / v_cell))
     n_hi = math.floor(hi / v_cell)
@@ -340,12 +409,12 @@ def _synth_row(c, b, n_s, m_p, pulse_s, mass_overhead, packing_factor,
     energy = v * cap
     cell_vol = cell_volume_l(c)
     mass_g = (n_s * m_p * c.get("Mass_g", math.nan)
-              + b.get("Mass_g", 0.0)) * mass_overhead
+              + _or0(b.get("Mass_g"))) * mass_overhead
     mass_kg = mass_g / 1000.0 if not math.isnan(mass_g) else math.nan
     vol_l = (n_s * m_p * cell_vol / packing_factor
              if not math.isnan(cell_vol) and packing_factor > 0 else math.nan)
     cost = (n_s * m_p * c.get("Price_EUR", math.nan)
-            + b.get("Price_EUR", 0.0) + assembly_eur)
+            + _or0(b.get("Price_EUR")) + assembly_eur)
 
     # Continuous current: min of cell array and BMS.
     i_cont = _safe_min(m_p * c.get("MaxContDischarge_A", math.nan),
@@ -368,12 +437,22 @@ def _synth_row(c, b, n_s, m_p, pulse_s, mass_overhead, packing_factor,
     p_cont = v * i_cont if _ok(v, i_cont) else math.nan
     p_pulse = v * i_pulse if _ok(v, i_pulse) else math.nan
 
+    # A synthesised pack inherits the estimate provenance of its cell + BMS.
+    est_parts = []
+    if c.get("EstimatedFields"):
+        est_parts.append(f"cell[{c.get('EstimatedFields')}]")
+    if b.get("EstimatedFields"):
+        est_parts.append(f"bms[{b.get('EstimatedFields')}]")
+    est_fields = "; ".join(est_parts)
+
     return {
         "Label": f"{c.get('Manufacturer', '?')} {c.get('Model', '?')} "
                  f"{n_s}S{m_p}P + {b.get('Model', 'BMS')}",
         "Source_kind": "synthesized",
         "Cell": f"{c.get('Manufacturer', '?')} {c.get('Model', '?')}",
         "BMS": b.get("Model", "?"),
+        "HasEstimate": bool(est_fields),
+        "EstimatedFields": est_fields,
         "Chemistry": c.get("Chemistry"),
         "Config": f"{n_s}S{m_p}P",
         "Series_S": n_s,
@@ -396,6 +475,78 @@ def _synth_row(c, b, n_s, m_p, pulse_s, mass_overhead, packing_factor,
         "W_per_L_pulse": _div(p_pulse, vol_l),
         "EUR_per_kWh": _div(cost, _div(energy, 1000.0)),
         "EUR_per_kW": _div(cost, _div(p_cont, 1000.0)),
+        # Raw cell + BMS ratings kept so pack_current_curve() can rebuild the
+        # full current-vs-duration curve later (see the Pack Builder curve view).
+        "Cell_Vnom_V": v_cell,
+        "Cell_Cutoff_V": cutoff,
+        "Cell_R_ohm": r_cell,
+        "Cell_Cont_A": c.get("MaxContDischarge_A", math.nan),
+        "Cell_Pulse_A": c.get("MaxPulse_A", math.nan),
+        "Cell_PulseDur_s": c.get("PulseDuration_s", math.nan),
+        "BMS_Cont_A": b.get("MaxContCurrent_A", math.nan),
+        "BMS_Peak_A": b.get("PeakCurrent_A", math.nan),
+        "BMS_PeakDur_s": b.get("PeakDuration_s", math.nan),
+        "BMS_Trip_A": b.get("ShortCircuitTrip_A", math.nan),
+    }
+
+
+# Internal reconstruction fields — not meant for the axis / filter menus.
+PACK_CURVE_FIELDS = (
+    "Cell_Vnom_V", "Cell_Cutoff_V", "Cell_R_ohm", "Cell_Cont_A",
+    "Cell_Pulse_A", "Cell_PulseDur_s", "BMS_Cont_A", "BMS_Peak_A",
+    "BMS_PeakDur_s", "BMS_Trip_A",
+)
+
+
+def pack_current_curve(row, durations):
+    """Pack discharge current as a function of pulse duration, using the same
+    model as ``synthesize_packs`` (cell thermal + voltage-sag ceiling on one
+    side, BMS thermal + published-peak ceiling on the other; the pack takes the
+    lower of the two).
+
+    Returns a dict of equal-length lists ``t / cell_limit / bms_limit /
+    effective`` plus scalars ``i_cont`` (continuous asymptote) and ``trip_A``
+    (BMS short-circuit protection threshold — a boundary, never usable power).
+    Commercial packs lack cell/BMS internals, so their effective curve is the
+    flat continuous rating.
+    """
+    durations = list(durations)
+    m_p = row.get("Parallel_P", math.nan)
+    cell_cont = row.get("Cell_Cont_A", math.nan)
+    cell_pulse = row.get("Cell_Pulse_A", math.nan)
+    cell_pdur = row.get("Cell_PulseDur_s", math.nan)
+    v_cell = row.get("Cell_Vnom_V", math.nan)
+    cutoff = row.get("Cell_Cutoff_V", math.nan)
+    r_cell = row.get("Cell_R_ohm", math.nan)
+    i_vlim_cell = ((v_cell - cutoff) / r_cell
+                   if _ok(v_cell, cutoff, r_cell) and r_cell > 0 else math.nan)
+    bms_cont = row.get("BMS_Cont_A", math.nan)
+    bms_peak = row.get("BMS_Peak_A", math.nan)
+    bms_pdur = row.get("BMS_PeakDur_s", math.nan)
+    i_cont = row.get("I_cont_A", math.nan)
+
+    cell_arr, bms_arr, eff_arr = [], [], []
+    for t in durations:
+        cp = thermal_pulse_current(cell_cont, cell_pulse, cell_pdur, t)
+        if not math.isnan(i_vlim_cell):
+            cp = min(cp, i_vlim_cell) if not math.isnan(cp) else i_vlim_cell
+        pack_cell = m_p * cp if _ok(m_p, cp) else math.nan
+        bp = thermal_pulse_current(bms_cont, bms_peak, bms_pdur, t)
+        if not math.isnan(bms_peak) and not math.isnan(bp):
+            bp = min(bp, bms_peak)
+        cell_arr.append(pack_cell)
+        bms_arr.append(bp)
+        eff_arr.append(_safe_min(pack_cell, bp))
+
+    # Commercial (or otherwise dataless) pack: fall back to a flat continuous
+    # line so the curve view still places it for comparison.
+    if not any(_ok(v) for v in eff_arr) and _ok(i_cont):
+        eff_arr = [i_cont] * len(durations)
+
+    return {
+        "t": durations, "cell_limit": cell_arr, "bms_limit": bms_arr,
+        "effective": eff_arr, "i_cont": i_cont,
+        "trip_A": row.get("BMS_Trip_A", math.nan),
     }
 
 
@@ -418,6 +569,8 @@ def commercial_packs_normalized(packs: pd.DataFrame) -> pd.DataFrame:
             "Label": f"{p.get('Manufacturer', '?')} — {p.get('Model', '?')}",
             "Source_kind": "commercial",
             "Cell": None, "BMS": None,
+            "HasEstimate": bool(p.get("EstimatedFields")),
+            "EstimatedFields": p.get("EstimatedFields") or "",
             "Chemistry": p.get("Chemistry"),
             "Config": p.get("Config"),
             "Series_S": n_s, "Parallel_P": m_p,
@@ -463,6 +616,14 @@ def _div(a, b):
 def _safe_min(*vals):
     clean = [v for v in vals if _ok(v)]
     return min(clean) if clean else math.nan
+
+
+def _or0(v):
+    """An additive term that should contribute nothing when unlisted: NaN/None
+    -> 0. ``Series.get(key, 0.0)`` still returns NaN when the column exists but
+    the row is blank, so we guard the value itself, not just the key — otherwise
+    one missing BMS mass/price poisons the pack's whole per-kg / cost family."""
+    return v if _ok(v) else 0.0
 
 
 def _chem_ok(cell_chem: str, bms_compat) -> bool:

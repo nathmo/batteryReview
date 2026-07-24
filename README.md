@@ -1,14 +1,19 @@
 # batteryReview
 
-A Streamlit dashboard for comparing commercial **Li-ion cells and packs** — the
-battery counterpart to
-[highTorqueDensityMotorReview](https://github.com/nathmo/highTorqueDensityMotorReview).
+A Streamlit dashboard for comparing commercial **Li-ion cells and packs**
 
-You fill three CSVs by scraping supplier datasheets; the app computes the derived
+data CSVs where filled from the supplier I could find, if a cell or pack or BMS is missing, make a pull request :)
+
+the app computes the derived
 metrics (energy/power density, €/kWh), models the current-vs-time (pulse) curve,
 and **synthesises packs** from `cell + BMS + config` so you can compare "what I
 could build" against real commercial packs.
 
+Beware, the repo might contain error, double check your result and use at your own risk ^^
+
+![
+  screenshot of the dashboard plot for illustration
+](image.png)
 ## Run
 
 ```bash
@@ -29,11 +34,24 @@ Deploys as-is on Streamlit Community Cloud (entrypoint `streamlit_app.py`).
 | `data/cells.csv` | bare cells (**the main scraping target**) |
 | `data/bms.csv` | BMS modules (defines which pack configs are buildable) |
 | `data/packs.csv` | commercial packs (reality-check comparison) |
+| `SCRAPING.md` | data-entry convention for filling the CSVs (one agent per supplier) |
 
 Units are encoded in the column-name suffixes (`_V`, `_Ah`, `_A`, `_g`, `_mm`,
 `_mOhm`, `_EUR`, …). Empty cells are allowed. Every row carries a `Source`
-(datasheet URL) and `Notes` (caveats). **The shipped seed data is approximate —
-verify against datasheets before trusting a ranking.**
+(product/datasheet URL) and `Notes` (caveats). The data is scraped from the
+vetted suppliers in [SUPPLIERS.md](SUPPLIERS.md) (currently ~440 distinct cell
+models, ~54 BMS, ~110 packs). Cells are deduped to one row per model (cheapest
+listing that carries voltage+capacity); BMS and packs still keep per-listing rows,
+so their `Source` domain identifies the shop. **Roughly half of cell rows carry at least one
+`ESTIMATED` field, and bot-blocked sites were filled via search — verify against
+datasheets before trusting a ranking.**
+
+**Datasheet vs estimated values.** A plain number is a datasheet value. A value
+that was inferred rather than published is written `ESTIMATED<number>` (e.g.
+`ESTIMATED22`); the number still parses, and the app derives `HasEstimate` /
+`EstimatedFields` per row so estimates can be hidden (the "Hide rows with any
+estimated value" toggle on each page). See [SCRAPING.md](SCRAPING.md) for the full
+data-entry convention.
 
 ## Modeling
 
@@ -114,8 +132,6 @@ Width_mm, Height_mm, IncludesBMS, Price_EUR, Price_Date, Source, Notes`.
 - **Ratings are meaningless without test conditions.** "5.0 Ah @ 0.2C, 25 °C" ≠
   a cell rated at 1C — keep the condition columns.
 - **$/kWh needs a date + quantity break** — prices rot.
-- **LFP has a very flat OCV–SoC curve**, which makes LFP state-of-charge hard to
-  gauge (doesn't affect these rankings, but worth knowing).
 - **Peukert exponent** is rarely published; fit it from two capacity points when
   available, else a per-chemistry default is used.
 
