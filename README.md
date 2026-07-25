@@ -2,6 +2,8 @@
 
 A Streamlit dashboard for comparing commercial **Li-ion cells and packs**
 
+Access it [here :](https://batteryreview.streamlit.app/)
+
 data CSVs where filled from the supplier I could find, if a cell or pack or BMS is missing, make a pull request :)
 
 the app computes the derived
