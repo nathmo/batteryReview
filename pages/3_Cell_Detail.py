@@ -74,16 +74,20 @@ if row.get("HasEstimate"):
                f"{row.get('EstimatedFields')}")
 
 # --- Headline metrics ------------------------------------------------------
-m = st.columns(4)
+# Per-kg (intensive) figures are grouped together in the top row, and absolute
+# (extensive) power figures in the row below — keeping "specific power" next
+# to "specific energy" instead of next to "pulse power" avoids the two being
+# read as directly comparable numbers (they're in different units: W/kg vs W).
+m = st.columns(5)
 m[0].metric("Nominal voltage", f"{_fmt(row.get('NominalVoltage_V'))} V")
 m[1].metric("Capacity", f"{_fmt(row.get('Capacity_Ah'))} Ah")
 m[2].metric("Energy", f"{_fmt(row.get('Energy_Wh'))} Wh")
 m[3].metric("Specific energy", f"{_fmt(row.get('Wh_per_kg'))} Wh/kg")
-m2 = st.columns(4)
+m[4].metric("Cont. specific power", f"{_fmt(row.get('W_per_kg_cont'))} W/kg")
+m2 = st.columns(3)
 m2[0].metric("Cont. power", f"{_fmt(row.get('P_cont_W'))} W")
 m2[1].metric(f"Pulse power @ {pulse_s:g}s", f"{_fmt(row.get('P_pulse_W'))} W")
-m2[2].metric("Cont. specific power", f"{_fmt(row.get('W_per_kg_cont'))} W/kg")
-m2[3].metric("€ / kWh", _fmt(row.get("EUR_per_kWh")))
+m2[2].metric("€ / kWh", _fmt(row.get("EUR_per_kWh")))
 
 # --- Current-vs-duration curve ---------------------------------------------
 st.subheader("Current capability vs pulse duration")
